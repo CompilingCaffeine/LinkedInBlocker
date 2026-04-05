@@ -2,10 +2,23 @@
   "use strict";
 
   const FEED_PATH_REGEX = /^\/feed(?:\/|$)/i;
+  const PROFILE_HREF_SELECTOR =
+    'a[href*="/me"], a[href*="/in/"], a[href*="linkedin.com/me"], a[href*="linkedin.com/in/"]';
+  const LINKEDIN_HOST_REGEX = /(^|\.)linkedin\.com$/i;
   const OVERLAY_ID = "li-feed-blocker-overlay";
   const STYLE_ID = "li-feed-blocker-style";
   const BLOCKED_CLASS = "li-feed-blocker-active";
-  const OVERFLOW_DATA_KEY = "liFeedBlockerOverflow";
+  const DEFAULT_PROFILE_URL = "https://www.linkedin.com/me/";
+
+  const state = {
+    isBlocked: false,
+    lastPathname: "",
+    overlay: null,
+    profileLink: null,
+    profileHref: DEFAULT_PROFILE_URL,
+    scheduled: false,
+    forceSyncRequested: false
+  };
 
   function isFeedPath(pathname = window.location.pathname) {
     return FEED_PATH_REGEX.test(pathname || "/");
@@ -19,7 +32,12 @@
     const style = document.createElement("style");
     style.id = STYLE_ID;
     style.textContent = `
+      html.${BLOCKED_CLASS},
       html.${BLOCKED_CLASS} body {
+        overflow: hidden !important;
+      }
+
+      html.${BLOCKED_CLASS} body > :not(#${OVERLAY_ID}) {
         visibility: hidden !important;
       }
 
@@ -58,7 +76,13 @@
         color: #526a6e;
       }
 
-      #${OVERLAY_ID} a {
+      #${OVERLAY_ID} .li-feed-blocker-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+      }
+
+      #${OVERLAY_ID} .li-feed-blocker-link {
         display: inline-block;
         padding: 10px 14px;
         border-radius: 999px;
@@ -66,15 +90,35 @@
         background: #0a66c2;
         color: #fff;
         font-weight: 600;
+        border: 1px solid #0a66c2;
+      }
+
+      #${OVERLAY_ID} .li-feed-blocker-link--secondary {
+        background: #fff;
+        color: #0a66c2;
       }
     `;
 
     (document.head || document.documentElement).appendChild(style);
   }
 
+  function createActionLink({ href, text, secondary = false }) {
+    const link = document.createElement("a");
+    link.href = href;
+    link.textContent = text;
+    link.className = "li-feed-blocker-link";
+
+    if (secondary) {
+      link.classList.add("li-feed-blocker-link--secondary");
+    }
+
+    return link;
+  }
+
   function createOverlay() {
     const overlay = document.createElement("section");
     overlay.id = OVERLAY_ID;
+    overlay.hidden = true;
 
     const card = document.createElement("div");
     card.className = "li-feed-blocker-card";
@@ -83,66 +127,208 @@
     title.textContent = "LinkedIn feed blocked";
 
     const text = document.createElement("p");
-    text.textContent = "Your LinkedIn newsfeed is hidden by this extension.";
+    text.textContent = "Your LinkedIn newsfeed is hidden by this extension. Jump straight to a page you actually meant to visit.";
 
-    const link = document.createElement("a");
-    link.href = "https://www.linkedin.com/mynetwork/";
-    link.textContent = "Go to My Network";
+    const actions = document.createElement("div");
+    actions.className = "li-feed-blocker-actions";
 
-    card.append(title, text, link);
+    const networkLink = createActionLink({
+      href: "https://www.linkedin.com/mynetwork/",
+      text: "Go to My Network"
+    });
+
+    const profileLink = createActionLink({
+      href: DEFAULT_PROFILE_URL,
+      text: "Go to My Profile",
+      secondary: true
+    });
+
+    state.profileLink = profileLink;
+    actions.append(networkLink, profileLink);
+    card.append(title, text, actions);
     overlay.appendChild(card);
     return overlay;
   }
 
+  function ensureOverlay() {
+    if (state.overlay && state.overlay.isConnected) {
+      return state.overlay;
+    }
+
+    const parent = document.body;
+    if (!parent) {
+      return null;
+    }
+
+    if (!state.overlay) {
+      state.overlay = createOverlay();
+    }
+
+    parent.appendChild(state.overlay);
+    return state.overlay;
+  }
+
+  function normalizeProfileUrl(rawHref) {
+    if (!rawHref) {
+      return null;
+    }
+
+    try {
+      const url = new URL(rawHref, window.location.origin);
+      if (!LINKEDIN_HOST_REGEX.test(url.hostname)) {
+        return null;
+      }
+
+      if (/^\/me\/?$/i.test(url.pathname)) {
+        url.search = "";
+        url.hash = "";
+        return url.href;
+      }
+
+      const match = url.pathname.match(/^\/(?:in|pub)\/[^/?#]+/i);
+      if (!match) {
+        return null;
+      }
+
+      url.pathname = `${match[0].replace(/\/$/, "")}/`;
+      url.search = "";
+      url.hash = "";
+      return url.href;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function scoreProfileLink(link, normalizedHref) {
+    let score = 0;
+    const label = [
+      link.textContent,
+      link.getAttribute("aria-label"),
+      link.getAttribute("title")
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase();
+
+    if (normalizedHref === DEFAULT_PROFILE_URL) {
+      score += 100;
+    }
+
+    if (label.includes("view profile")) {
+      score += 60;
+    }
+
+    if (label.includes("profile")) {
+      score += 30;
+    }
+
+    if (label.includes("me")) {
+      score += 15;
+    }
+
+    if (link.closest("header, nav")) {
+      score += 20;
+    }
+
+    if (link.closest('[class*="global-nav"], [data-test-global-nav], [id*="global-nav"]')) {
+      score += 40;
+    }
+
+    if (link.querySelector("img")) {
+      score += 10;
+    }
+
+    if (link.offsetParent !== null) {
+      score += 5;
+    }
+
+    if (link.closest("main, article")) {
+      score -= 10;
+    }
+
+    return score;
+  }
+
+  function resolveProfileUrl() {
+    const candidates = document.querySelectorAll(PROFILE_HREF_SELECTOR);
+    let bestHref = DEFAULT_PROFILE_URL;
+    let bestScore = -Infinity;
+
+    for (const link of candidates) {
+      const normalizedHref = normalizeProfileUrl(link.getAttribute("href"));
+      if (!normalizedHref) {
+        continue;
+      }
+
+      const score = scoreProfileLink(link, normalizedHref);
+      if (score > bestScore) {
+        bestScore = score;
+        bestHref = normalizedHref;
+      }
+    }
+
+    return bestHref;
+  }
+
+  function updateProfileShortcut() {
+    if (!state.profileLink) {
+      return;
+    }
+
+    const nextHref = resolveProfileUrl();
+    if (nextHref === state.profileHref) {
+      return;
+    }
+
+    state.profileHref = nextHref;
+    state.profileLink.href = nextHref;
+  }
+
   function showOverlay() {
-    ensureStyles();
     const root = document.documentElement;
     if (!root) {
       return;
     }
 
     root.classList.add(BLOCKED_CLASS);
-    if (root.dataset[OVERFLOW_DATA_KEY] === undefined) {
-      root.dataset[OVERFLOW_DATA_KEY] = root.style.overflow || "";
-    }
-    root.style.overflow = "hidden";
 
-    if (document.getElementById(OVERLAY_ID)) {
+    const overlay = ensureOverlay();
+    if (!overlay) {
       return;
     }
 
-    const parent = document.documentElement || document.body;
-    if (!parent) {
-      return;
-    }
-
-    parent.appendChild(createOverlay());
+    updateProfileShortcut();
+    overlay.hidden = false;
   }
 
   function hideOverlay() {
     const root = document.documentElement;
-    if (!root) {
-      return;
+    if (root) {
+      root.classList.remove(BLOCKED_CLASS);
     }
 
-    root.classList.remove(BLOCKED_CLASS);
-    if (root.dataset[OVERFLOW_DATA_KEY] !== undefined) {
-      root.style.overflow = root.dataset[OVERFLOW_DATA_KEY];
-      delete root.dataset[OVERFLOW_DATA_KEY];
-    } else {
-      root.style.overflow = "";
-    }
-
-    const overlay = document.getElementById(OVERLAY_ID);
-    if (overlay) {
-      overlay.remove();
+    if (state.overlay) {
+      state.overlay.hidden = true;
     }
   }
 
-  let scheduled = false;
+  function syncBlockState(force = false) {
+    const pathname = window.location.pathname || "/";
+    const shouldBlock = isFeedPath(pathname);
+    const pathChanged = pathname !== state.lastPathname;
 
-  function syncBlockState() {
-    if (isFeedPath()) {
+    state.lastPathname = pathname;
+
+    if (!force && !pathChanged && shouldBlock === state.isBlocked) {
+      if (shouldBlock) {
+        updateProfileShortcut();
+      }
+      return;
+    }
+
+    state.isBlocked = shouldBlock;
+
+    if (shouldBlock) {
       showOverlay();
       return;
     }
@@ -150,15 +336,19 @@
     hideOverlay();
   }
 
-  function scheduleSync() {
-    if (scheduled) {
+  function scheduleSync(force = false) {
+    const shouldForce = force === true;
+    state.forceSyncRequested = state.forceSyncRequested || shouldForce;
+    if (state.scheduled) {
       return;
     }
 
-    scheduled = true;
+    state.scheduled = true;
     requestAnimationFrame(() => {
-      scheduled = false;
-      syncBlockState();
+      const shouldForce = state.forceSyncRequested;
+      state.forceSyncRequested = false;
+      state.scheduled = false;
+      syncBlockState(shouldForce);
     });
   }
 
@@ -167,10 +357,6 @@
   }
 
   ensureStyles();
-
-  const observer = new MutationObserver(scheduleSync);
-
-  observer.observe(document.documentElement, { childList: true, subtree: true });
 
   const originalPushState = history.pushState;
   history.pushState = function pushStatePatched(...args) {
@@ -186,9 +372,11 @@
     return result;
   };
 
-  window.addEventListener("popstate", scheduleSync);
-  window.addEventListener("hashchange", scheduleSync);
-  document.addEventListener("DOMContentLoaded", scheduleSync, { once: true });
+  window.addEventListener("popstate", () => scheduleSync());
+  window.addEventListener("hashchange", () => scheduleSync());
+  window.addEventListener("pageshow", () => scheduleSync(true));
+  window.addEventListener("load", () => scheduleSync(true), { once: true });
+  document.addEventListener("DOMContentLoaded", () => scheduleSync(true), { once: true });
 
   scheduleSync();
 })();

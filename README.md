@@ -15,4 +15,5 @@ This extension blocks LinkedIn's main newsfeed (`https://www.linkedin.com/feed`)
 - Runs only on `linkedin.com` pages.
 - Detects the feed route (`/feed`).
 - Shows a full-page blocker overlay on feed routes.
+- Adds quick links from the blocker page to **My Network** and your own profile.
 - Keeps non-feed pages untouched.
