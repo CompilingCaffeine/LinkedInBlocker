@@ -358,19 +358,15 @@
 
   ensureStyles();
 
-  const originalPushState = history.pushState;
-  history.pushState = function pushStatePatched(...args) {
-    const result = originalPushState.apply(this, args);
-    scheduleSync();
-    return result;
-  };
-
-  const originalReplaceState = history.replaceState;
-  history.replaceState = function replaceStatePatched(...args) {
-    const result = originalReplaceState.apply(this, args);
-    scheduleSync();
-    return result;
-  };
+  // Chrome content scripts run in an "isolated world". 
+  // Monkey-patching history.pushState here only patches it for this script, 
+  // not for LinkedIn's main page scripts. 
+  // Instead, we use a MutationObserver to detect DOM changes caused by SPA navigations.
+  const observer = new MutationObserver(() => scheduleSync());
+  observer.observe(document.documentElement, {
+    childList: true,
+    subtree: true
+  });
 
   window.addEventListener("popstate", () => scheduleSync());
   window.addEventListener("hashchange", () => scheduleSync());
