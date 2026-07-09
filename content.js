@@ -8,7 +8,7 @@
   const OVERLAY_ID = "li-feed-blocker-overlay";
   const STYLE_ID = "li-feed-blocker-style";
   const BLOCKED_CLASS = "li-feed-blocker-active";
-  const DEFAULT_PROFILE_URL = "https://www.linkedin.com/me/";
+  const DEFAULT_PROFILE_URL = "https://www.linkedin.com/in/lazareherzi/";
 
   const state = {
     isBlocked: false,
