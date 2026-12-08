@@ -1,0 +1,3 @@
+# Cat photos stay on your machine (this repo is public).
+cats/*
+!cats/README.md

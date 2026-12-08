@@ -9,6 +9,7 @@
   const STYLE_ID = "li-feed-blocker-style";
   const BLOCKED_CLASS = "li-feed-blocker-active";
   const DEFAULT_PROFILE_URL = "https://www.linkedin.com/in/lazareherzi/";
+  const CAT_INDEX_PATH = "cats/index.json";
 
   const state = {
     isBlocked: false,
@@ -17,7 +18,10 @@
     profileLink: null,
     profileHref: DEFAULT_PROFILE_URL,
     scheduled: false,
-    forceSyncRequested: false
+    forceSyncRequested: false,
+    catPhoto: null,
+    catPhotos: null,
+    lastCatPhoto: null
   };
 
   function isFeedPath(pathname = window.location.pathname) {
@@ -76,6 +80,20 @@
         color: #526a6e;
       }
 
+      #${OVERLAY_ID} .li-feed-blocker-cat {
+        display: block;
+        width: 100%;
+        max-height: 50vh;
+        object-fit: contain;
+        margin: 0 0 16px;
+        border-radius: 8px;
+        background: #f3f2ef;
+      }
+
+      #${OVERLAY_ID} .li-feed-blocker-cat[hidden] {
+        display: none;
+      }
+
       #${OVERLAY_ID} .li-feed-blocker-actions {
         display: flex;
         flex-wrap: wrap;
@@ -129,6 +147,15 @@
     const text = document.createElement("p");
     text.textContent = "Your LinkedIn newsfeed is hidden by this extension. Jump straight to a page you actually meant to visit.";
 
+    const catPhoto = document.createElement("img");
+    catPhoto.className = "li-feed-blocker-cat";
+    catPhoto.alt = "A random photo of my cat";
+    catPhoto.hidden = true;
+    catPhoto.addEventListener("error", () => {
+      catPhoto.hidden = true;
+    });
+    state.catPhoto = catPhoto;
+
     const actions = document.createElement("div");
     actions.className = "li-feed-blocker-actions";
 
@@ -145,7 +172,7 @@
 
     state.profileLink = profileLink;
     actions.append(networkLink, profileLink);
-    card.append(title, text, actions);
+    card.append(title, text, catPhoto, actions);
     overlay.appendChild(card);
     return overlay;
   }
@@ -284,6 +311,45 @@
     state.profileLink.href = nextHref;
   }
 
+  // Photos live in the extension's cats/ folder; cats/index.json lists them
+  // (regenerate it with scripts/update-cats.sh). If it is missing or empty,
+  // the overlay simply shows no photo.
+  function loadCatPhotos() {
+    if (state.catPhotos) {
+      return;
+    }
+
+    state.catPhotos = [];
+    fetch(chrome.runtime.getURL(CAT_INDEX_PATH))
+      .then((response) => (response.ok ? response.json() : []))
+      .then((files) => {
+        state.catPhotos = Array.isArray(files)
+          ? files.filter((file) => typeof file === "string" && file)
+          : [];
+        if (state.isBlocked && state.catPhoto && state.catPhoto.hidden) {
+          showRandomCatPhoto();
+        }
+      })
+      .catch(() => {});
+  }
+
+  function showRandomCatPhoto() {
+    const photos = state.catPhotos || [];
+    if (!state.catPhoto || photos.length === 0) {
+      return;
+    }
+
+    let file = photos[Math.floor(Math.random() * photos.length)];
+    if (photos.length > 1 && file === state.lastCatPhoto) {
+      // Avoid showing the same photo twice in a row.
+      file = photos[(photos.indexOf(file) + 1) % photos.length];
+    }
+
+    state.lastCatPhoto = file;
+    state.catPhoto.src = chrome.runtime.getURL(`cats/${encodeURIComponent(file)}`);
+    state.catPhoto.hidden = false;
+  }
+
   function showOverlay() {
     const root = document.documentElement;
     if (!root) {
@@ -298,6 +364,10 @@
     }
 
     updateProfileShortcut();
+    if (overlay.hidden) {
+      // Pick a new photo each time the overlay appears, not on every re-sync.
+      showRandomCatPhoto();
+    }
     overlay.hidden = false;
   }
 
@@ -357,6 +427,7 @@
   }
 
   ensureStyles();
+  loadCatPhotos();
 
   // Chrome content scripts run in an "isolated world". 
   // Monkey-patching history.pushState here only patches it for this script, 
